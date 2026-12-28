@@ -302,11 +302,15 @@ export function balance(R, a, txs) {
   return t;
 }
 export function navOn(navs, d) { if (!navs?.length) return null; const n = navs.find(q => q[0] >= d); return (n || navs.at(-1))[1]; } // navs: [date, price], oldest first
+// What you hold: the amounts last confirmed, plus every transfer in or out since then. Each transfer is one entry that also moves the bank balance.
+// Quantity is fund units or grams of gold. If an entry has no quantity, it is worked out from the price and marked as an estimate.
 export function holding(R, a, txs, navs) {
-  const later = txs.filter(x => side(x, a.id) && (x.d > a.bd || (x.d === a.bd && (x.c || 0) > a.bt))), net = later.reduce((t, x) => t + side(x, a.id) * x.a, 0);
-  const put = (a.put || 0) + net;
-  if (a.code && navs?.length) { const units = (a.units || 0) + later.reduce((t, x) => t + side(x, a.id) * x.a / 100 / navOn(navs, x.d), 0); return { put, units, value: Math.round(units * navs.at(-1)[1] * 100), on: navs.at(-1)[0] }; }
-  return { put, units: a.units, value: (a.bal || 0) + net, on: a.bd };
+  const later = txs.filter(x => side(x, a.id) && (x.d > a.bd || (x.d === a.bd && (x.c || 0) > (a.bt || 0)))), net = later.reduce((t, x) => t + side(x, a.id) * x.a, 0), put = (a.put || 0) + net;
+  if (!a.code && !a.wt) return { put, value: (a.bal || 0) + net, on: a.bd };
+  let units = a.units || 0, est = 0, lost = 0;
+  for (const x of later) { let q = x.q; if (!(q > 0)) { const p = a.wt ? a.rate / 100 : navOn(navs, x.d); if (p > 0) { q = x.a / 100 / p; est++; } else { q = 0; lost++; } } units += side(x, a.id) * q; }
+  const price = a.wt ? a.rate / 100 : navs?.at(-1)?.[1];
+  return price > 0 && !lost ? { put, units, est, value: Math.round(units * price * 100), on: a.wt ? a.rd : navs.at(-1)[0], price } : { put, units, est: est + lost, lost, value: (a.bal || 0) + net, on: a.bd };
 }
 
 // ---------- repeats ----------
@@ -314,7 +318,7 @@ export function dueRepeats(R, today, now) {
   const N = {}, txs = live(R, 'tx');
   for (const r of live(R, 'rec')) for (let ym = r.start; ym <= today.slice(0, 7); ym = addMonths(ym, 1)) {
     const [y, m] = ym.split('-').map(Number), d = `${ym}-${pad(Math.min(r.day, new Date(Date.UTC(y, m, 0)).getUTCDate()))}`, id = `r:${r.id}:${ym}`;
-    if (d > today || R[id] || txs.some(x => x.b && x.a === r.tx.a && x.type === r.tx.type && x.from === r.tx.from && x.to === r.tx.to && Math.abs(dayGap(x.d, d)) <= 3)) continue;
+    if (d > today || R[id] || R[r.tx.to]?.hid || R[r.tx.from]?.hid || txs.some(x => (x.b || !x.rec) && x.a === r.tx.a && x.type === r.tx.type && x.from === r.tx.from && x.to === r.tx.to && Math.abs(dayGap(x.d, d)) <= 3)) continue;
     N[id] = { k: 'tx', ...r.tx, d, c: now, m: now, rec: r.id };
   }
   return N;
@@ -325,6 +329,7 @@ export const stable = o => JSON.stringify(o, (k, v) => v && typeof v === 'object
 export function merge(a, b) {
   const o = { ...a };
   for (const [id, y] of Object.entries(b)) { const x = o[id]; if (!x || (y.m || 0) > (x.m || 0) || ((y.m || 0) === (x.m || 0) && stable(y) > stable(x))) o[id] = y; }
+  const t = o.reset?.m; if (t) for (const id in o) if (id !== 'reset' && (o[id].m || 0) <= t) delete o[id]; // everything was erased at this time, on every device
   return o;
 }
 
@@ -333,9 +338,9 @@ export function merge(a, b) {
 export function adopt(R, file) {
   const mine = live(R, 'acc').filter(a => !a.hid), to = {}, out = {};
   for (const [id, a] of Object.entries(file)) if (a.k === 'acc' && !a.x && !R[id]) { const m = mine.find(q => key(q.name) === key(a.name) && (q.kind === 'inv') === (a.kind === 'inv')); if (m) { to[id] = m.id; if (!m.bd && a.bd) out[m.id] = { ...R[m.id], bal: a.bal, bd: a.bd, bt: a.bt, m: Date.now() }; } }
-  const f = v => to[v] || v;
+  const f = v => to[v] || v, t = R.reset?.m || 0;
   const keep = (id, y) => { const o = R[id]; return o?.k === 'tx' && !o.x && y.k === 'tx' && (o.b || []).length && !(y.b || []).length && (y.m || 0) > (o.m || 0) ? { ...y, b: o.b, ref: o.ref, p: o.p, d: o.d, c: o.c } : y; }; // a corrected entry keeps its link to the statement
-  for (const [id, x] of Object.entries(file)) { if (to[id]) continue; const y = { ...x }; for (const k of ['from', 'to']) if (y[k]) y[k] = f(y[k]); if (y.tx) y.tx = { ...y.tx, ...(y.tx.from && { from: f(y.tx.from) }), ...(y.tx.to && { to: f(y.tx.to) }) }; if (id === 'pref' && R.pref) continue; out[id] = keep(id, y); }
+  for (const [id, x] of Object.entries(file)) { if (to[id]) continue; const y = { ...x }; for (const k of ['from', 'to']) if (y[k]) y[k] = f(y[k]); if (y.tx) y.tx = { ...y.tx, ...(y.tx.from && { from: f(y.tx.from) }), ...(y.tx.to && { to: f(y.tx.to) }) }; if (id === 'pref' && R.pref) continue; if (id === 'reset') continue; if ((y.m || 0) <= t) y.m = t + 1; out[id] = keep(id, y); }
   return merge(R, out);
 }
 export function renamed(R) { // categories that got new names

@@ -1,5 +1,5 @@
 // Keeps the app usable offline, and receives statements shared from other Android apps.
-const C = 'ledger-app-5', FILES = ['./', 'index.html', 'app.css', 'app.js', 'core.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'fonts/fraunces.woff2', 'fonts/fraunces-ext.woff2', 'fonts/inter.woff2', 'fonts/inter-ext.woff2', 'vendor/pdf.min.mjs', 'vendor/pdf.worker.min.mjs', 'vendor/xlsx.full.min.js'];
+const C = 'ledger-app-7', FILES = ['./', 'index.html', 'app.css', 'app.js', 'core.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'fonts/fraunces.woff2', 'fonts/fraunces-ext.woff2', 'fonts/inter.woff2', 'fonts/inter-ext.woff2', 'vendor/pdf.min.mjs', 'vendor/pdf.worker.min.mjs', 'vendor/xlsx.full.min.js'];
 self.addEventListener('install', e => e.waitUntil(caches.open(C).then(c => c.addAll(FILES)).then(() => skipWaiting())));
 self.addEventListener('activate', e => e.waitUntil(caches.keys().then(k => Promise.all(k.filter(x => x.startsWith('ledger-app-') && x !== C).map(x => caches.delete(x)))).then(() => clients.claim())));
 self.addEventListener('fetch', e => {
