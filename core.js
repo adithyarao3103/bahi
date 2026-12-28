@@ -78,7 +78,7 @@ export function parseEntry(text, { accs, R, today, from }) {
     const b = findAcc(accs, m[2]), a = m[1] ? findAcc(accs, m[1]) : accs.find(x => x.id === from);
     if (a && b && a.id !== b.id) return { ...out, type: 'move', n: '', from: a.id, to: b.id };
   }
-  let acc = null; const spend = accs.filter(a => a.kind !== 'inv'), fund = findAcc(accs.filter(a => a.kind === 'inv'), s);
+  let acc = null; const spend = accs.filter(a => a.kind !== 'inv' && a.kind !== 'owe'), fund = findAcc(accs.filter(a => a.kind === 'inv'), s);
   if (fund && from) return { ...out, type: 'move', n: '', from, to: fund.id }; // "500 gold" means money put into gold
   if ((m = s.match(/^(.*?)\s*\b(?:from|via|by|using|in|into|to|with)\s+(\S+(?:\s\S+)?)$/i)) && (acc = findAcc(spend, m[2]))) s = m[1];
   else if ((m = s.match(/^(.*?)\s*(\S+)$/)) && (acc = findAcc(spend, m[2]))) s = m[1];
