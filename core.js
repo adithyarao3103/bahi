@@ -334,7 +334,8 @@ export function adopt(R, file) {
   const mine = live(R, 'acc').filter(a => !a.hid), to = {}, out = {};
   for (const [id, a] of Object.entries(file)) if (a.k === 'acc' && !a.x && !R[id]) { const m = mine.find(q => key(q.name) === key(a.name) && (q.kind === 'inv') === (a.kind === 'inv')); if (m) { to[id] = m.id; if (!m.bd && a.bd) out[m.id] = { ...R[m.id], bal: a.bal, bd: a.bd, bt: a.bt, m: Date.now() }; } }
   const f = v => to[v] || v;
-  for (const [id, x] of Object.entries(file)) { if (to[id]) continue; const y = { ...x }; for (const k of ['from', 'to']) if (y[k]) y[k] = f(y[k]); if (y.tx) y.tx = { ...y.tx, ...(y.tx.from && { from: f(y.tx.from) }), ...(y.tx.to && { to: f(y.tx.to) }) }; if (id === 'pref' && R.pref) continue; out[id] = y; }
+  const keep = (id, y) => { const o = R[id]; return o?.k === 'tx' && !o.x && y.k === 'tx' && (o.b || []).length && !(y.b || []).length && (y.m || 0) > (o.m || 0) ? { ...y, b: o.b, ref: o.ref, p: o.p, d: o.d, c: o.c } : y; }; // a corrected entry keeps its link to the statement
+  for (const [id, x] of Object.entries(file)) { if (to[id]) continue; const y = { ...x }; for (const k of ['from', 'to']) if (y[k]) y[k] = f(y[k]); if (y.tx) y.tx = { ...y.tx, ...(y.tx.from && { from: f(y.tx.from) }), ...(y.tx.to && { to: f(y.tx.to) }) }; if (id === 'pref' && R.pref) continue; out[id] = keep(id, y); }
   return merge(R, out);
 }
 export function renamed(R) { // categories that got new names

@@ -23,7 +23,7 @@ const LS = { get(k) { try { return JSON.parse(disk.getItem('ledger.' + k)); } ca
 
 // ---------- data ----------
 let R = LS.get('data') || {}, cfg = LS.get('cfg'), navs = LS.get('navs') || {};
-let view = 'home', month = today().slice(0, 7), span = 'month', filt = { q: '', acc: '', cat: '', ym: '' }, shown = 60;
+let view = 'home', month = null, pick = { acc: '', cat: '', day: '', q: '' }, shown = 40;
 const accs = () => live(R, 'acc').filter(a => !a.hid).sort((a, b) => (a.o || 0) - (b.o || 0));
 const txs = () => live(R, 'tx');
 const accName = id => R[id]?.name || 'Unknown account';
@@ -40,149 +40,128 @@ function learn(x) { // remember the choice for this name, so the next one files 
   return out;
 }
 
-// ---------- header with the entry line ----------
-let picks = {};
-function drawCover() {
-  const input = h('input', { type: 'text', id: 'entry', placeholder: '250 lunch', 'aria-label': 'Add a payment, for example 250 lunch', autocomplete: 'off', enterkeyhint: 'done', oninput: () => { picks = {}; preview(); } });
-  const pv = h('div.preview', { 'aria-live': 'polite' });
-  const parsed = () => C.splitEntries(input.value).map((t, i) => { const p = C.parseEntry(t, { accs: accs(), R, today: today(), from: usual() }); return p && { ...p, ...(picks[i] || {}) }; });
-  function preview() {
-    const l = parsed(); pv.replaceChildren(...(l.length ? l.map((p, i) => !p ? h('div', {}, 'Add an amount, like 250 lunch') : h('div', {}, h('b', {}, money(p.a)), p.type === 'move' ? `${accName(p.from)} to ${accName(p.to)}` : [p.type === 'in' ? 'received' : '', p.n, pickCat(p, i), pickAcc(p, i)], p.d !== today() && dayName(p.d)))
-      : [h('div.quick', {}, frequent().map(q => h('button', { type: 'button', onclick: () => add([{ ...q, d: today() }]) }, `${q.n} ${money(q.a)}`)))]));
-  }
-  const sel = (label, opts, val, on) => h('select', { 'aria-label': label, onchange: e => on(e.target.value) }, opts.map(([v, t]) => h('option', { value: v, selected: v === val }, t)));
-  const pickCat = (p, i) => sel('Category', cats(p.type).map(c => [c, c]), p.cat, v => { picks[i] = { ...picks[i], cat: v }; preview(); });
-  const pickAcc = (p, i) => { const f = p.type === 'in' ? 'to' : 'from'; return sel('Account', accs().filter(a => a.kind !== 'inv').map(a => [a.id, a.name]), p[f], v => { picks[i] = { ...picks[i], [f]: v }; preview(); }); };
-  const form = h('form.entry', { onsubmit: e => { e.preventDefault(); const l = parsed(); if (!l.length || l.some(p => !p)) { input.focus(); return preview(); } input.value = ''; picks = {}; add(l); } }, input, h('button', {}, 'Add'));
-  const S = { local: 'Not synced', busy: 'Syncing', ok: 'Synced', offline: 'Offline', error: 'Sync problem' };
-  $('#cover').replaceChildren(h('div.wrap', {}, h('div.top', {}, h('h1', {}, 'Bahi'), h('button', { type: 'button', id: 'sync', onclick: syncDialog }, S[sync.state]), h('button', { type: 'button', onclick: settings }, 'Settings')), accs().length ? [form, pv] : null));
-  if (accs().length) preview();
-}
+// ---------- adding ----------
 function add(list) {
-  const ch = {}; list.forEach(p => { const id = uid(), { id: _, ...x } = p; ch[id] = { ...x, k: 'tx', c: now() }; const rid = C.ruleId(p.n, p.type); if (p.n && p.type !== 'move' && R[rid]?.cat !== p.cat && (p.cat !== 'Other' || R[rid])) ch[rid] = { k: 'rule', cat: p.cat }; });
-  const old = before(Object.keys(ch).filter(id => ch[id].k === 'tx')); commit(ch);
-  toast(list.length > 1 ? `Added ${list.length} entries` : `Added ${money(list[0].a)}${list[0].n ? ' ' + list[0].n : ''}`, 'Undo', () => commit(old));
+  const ch = {}; list.forEach(p => { const id = uid(), { id: _, ...x } = p; ch[id] = { ...x, k: 'tx', c: now() }; });
+  const old = before(Object.keys(ch)); commit(ch); toast(`Added ${money(list[0].a)}${list[0].n ? ' ' + list[0].n : ''}`, 'Undo', () => commit(old));
 }
 function frequent() { // what you usually pay for, nearest to this time of day first
   const hr = new Date().getHours(), from = C.addDays(today(), -60), m = {};
-  for (const x of txs()) if (x.type === 'out' && !x.gap && !x.rec && x.n && x.d > from) { const k = C.key(x.n) + x.a, q = m[k] ||= { type: 'out', n: x.n, a: x.a, cat: x.cat, from: x.from, w: 0, c: 0 }; q.c++; const t = (x.b || []).some(b => b[0] === 'b') && !(x.b || []).some(b => b[0] === 'g') ? 12 : Math.abs(new Date(x.c).getHours() - hr); q.w += t < 3 ? 3 : 1; }
-  return Object.values(m).filter(q => q.c > 1).sort((a, b) => b.w - a.w).slice(0, 8).map(({ w, c, ...q }) => q);
+  for (const x of txs()) if (x.type === 'out' && !x.gap && !x.rec && x.n && x.d > from) { const k = C.key(x.n) + x.a, q = m[k] ||= { type: 'out', n: x.n, a: x.a, cat: x.cat, from: x.from, w: 0, c: 0 }; q.c++; q.w += timed(x) && Math.abs(new Date(x.c).getHours() - hr) < 3 ? 3 : 1; }
+  return Object.values(m).filter(q => q.c > 1).sort((a, b) => b.w - a.w).slice(0, 3).map(({ w, c, ...q }) => q);
 }
 
 // ---------- shared pieces ----------
+const HUE = { 'Food & drinks': '#B5432B', Snacks: '#AE8330', Weekend: '#0F1210', Transport: '#3B678C', Health: '#CF8143', Shopping: '#6D5A9E', 'Bills & utilities': '#2F5F49', Groceries: '#7F9C4A', Fun: '#C4688C', Travel: '#4F9AA3', 'Family and gifts': '#87495C', Education: '#4C5FB0', 'Fees and charges': '#A9977B', Other: '#8A8474', Unaccounted: '#C4BEAE' };
+const hue = c => HUE[c] || '#8A8474', dot = c => h('i.dot', { style: '--c:' + c });
+const timed = x => x.c && C.iso(new Date(x.c)) === x.d && !((x.b || []).length && !(x.b || []).some(b => b[0] === 'g'));
+const isSpend = c => cats('out').includes(c);
+// Money a friend pays back is filed under the category it was for, and takes that much off its spending.
+const cost = x => x.type === 'out' ? x.a : x.type === 'in' && isSpend(x.cat) ? -x.a : 0;
+const sum = l => l.reduce((t, x) => t + x.a, 0), spent = l => l.reduce((t, x) => t + cost(x), 0);
+function byCat(l) { const m = {}; for (const x of l) if (cost(x)) m[x.cat] = (m[x.cat] || 0) + cost(x); return Object.entries(m).sort((a, b) => b[1] - a[1]); }
 function txRow(x) {
-  const where = x.type === 'move' ? `${accName(x.from)} to ${accName(x.to)}` : `${x.cat}, ${accName(x.type === 'in' ? x.to : x.from)}`;
-  return h('li', {}, h('button.row', { type: 'button', onclick: () => edit(x.id) }, h('div.g', {}, h('b', {}, x.n || (x.type === 'move' ? 'Moved' : x.cat)), h('span', {}, where)), h('div.amt' + (x.type === 'in' ? '.in' : x.type === 'move' ? '.soft' : ''), {}, (x.type === 'in' ? '+' : '') + money(x.a))));
+  const move = x.type === 'move', where = move ? `${accName(x.from)} to ${accName(x.to)}` : `${x.cat}, ${accName(x.type === 'in' ? x.to : x.from)}`, t = timed(x) ? new Date(x.c).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' }) + ', ' : '';
+  return h('li', {}, h('button.row', { type: 'button', onclick: () => edit(x.id) }, dot(move ? '#33617F' : x.type === 'in' ? '#2C5440' : hue(x.cat)), h('div.g', {}, h('b', {}, x.n || (move ? 'Moved' : x.cat)), h('span', {}, t + where)), h('div.amt.' + (move ? 'soft' : x.type), {}, (x.type === 'in' ? '+' : move ? '' : '−') + money(x.a))));
 }
-const spentIn = (l, p) => l.filter(x => x.type === 'out' && x.d.startsWith(p));
-const sum = l => l.reduce((t, x) => t + x.a, 0);
-function byCat(l) { const m = {}; for (const x of l) m[x.cat] = (m[x.cat] || 0) + x.a; return Object.entries(m).sort((a, b) => b[1] - a[1]); }
 const prices = () => Object.fromEntries(accs().filter(a => a.code).map(a => [a.id, navs[a.code]?.list]));
 function worth(a, l, P) { return a.kind === 'inv' ? C.holding(R, a, l, P[a.id]).value : C.balance(R, a, l); }
+function ring(parts, on) {
+  const S = 'http://www.w3.org/2000/svg', svg = document.createElementNS(S, 'svg'), tot = parts.reduce((t, p) => t + p.v, 0) || 1; svg.setAttribute('viewBox', '-50 -50 100 100'); svg.setAttribute('role', 'img'); svg.setAttribute('aria-label', parts.map(p => `${p.t} ${money(p.v)}`).join(', ')); let a = -Math.PI / 2;
+  for (const p of parts) { const w = p.v / tot * 2 * Math.PI, gap = parts.length > 1 ? Math.min(.035, w / 3) : 0, b = a + Math.min(w, 6.2831) - gap, big = b - a > Math.PI ? 1 : 0, P = (r, q) => `${(r * Math.cos(q)).toFixed(3)} ${(r * Math.sin(q)).toFixed(3)}`, e = document.createElementNS(S, 'path'), ti = document.createElementNS(S, 'title');
+    e.setAttribute('d', `M${P(48, a)}A48 48 0 ${big} 1 ${P(48, b)}L${P(33, b)}A33 33 0 ${big} 0 ${P(33, a)}Z`); e.setAttribute('fill', p.c); if (p.dim) e.setAttribute('class', 'dim'); ti.textContent = `${p.t} ${money(p.v)}`; e.append(ti); if (on) e.addEventListener('click', () => on(p)); svg.append(e); a += w; }
+  return svg;
+}
 
 // ---------- pages ----------
+const top = side => h('div.top', {}, h('h1', {}, side), h('button', { type: 'button', id: 'sync', onclick: syncDialog }, SYNC[sync.state]), h('button.menu', { type: 'button', 'aria-label': 'Menu', onclick: menu }, '•••'));
+function nudge() { // one quiet line at most, for the most useful next step
+  const ym = today().slice(0, 7), ended = C.addDays(ym + '-01', -1), gd = R.pref?.gd, n = txs().filter(x => x.s).length, banks = accs().filter(a => a.kind === 'bank'), old = banks.filter(a => !a.sd || C.dayGap(a.sd, today()) >= 35), l = (t, b, on) => h('button.nudge', { type: 'button', onclick: on }, h('span', {}, t), h('b', {}, b));
+  if (n) return l(`${plural(n, 'payment')} to sort`, 'Sort', () => sortView());
+  if (banks.length && (!gd || gd < ended)) return l(gd ? `${monthName(C.addDays(gd, 1).slice(0, 7))} is ready to add` : 'Fill in your payments from Google Pay', 'Add', () => importView());
+  if (old.length && old.length < banks.length + 1 && gd) return l(`${old[0].name} statement not added ${old[0].sd ? 'lately' : 'yet'}`, 'Add', () => importView(old[0].id));
+  return null;
+}
 function home() {
-  const l = txs(), ym = today().slice(0, 7), prev = C.addMonths(ym, -1), day = today().slice(8), me = spentIn(l, ym), then = sum(spentIn(l, prev).filter(x => x.d.slice(8) <= day)), tot = sum(me), out = [];
-  const sort = l.filter(x => x.s), notes = [];
-  if (sort.length) notes.push(h('div.note', {}, h('p', {}, `${plural(sort.length, 'payment')} from your statement ${sort.length === 1 ? 'needs' : 'need'} a category.`), btn('Sort them', sortView, '.main')));
-  const banks = accs().filter(a => a.kind === 'bank'), ended = C.addDays(ym + '-01', -1), gd = R.pref?.gd, old = banks.filter(a => !a.sd || C.dayGap(a.sd, today()) >= 35);
-  if (banks.length && (!gd || gd < ended)) notes.push(h('div.note', {}, h('p', {}, gd ? `${monthName(C.addDays(gd, 1).slice(0, 7))} from Google Pay is not added yet.` : 'Add your Google Pay statement. It fills in the payments from all your banks at once.'), btn('Add statement', () => importView())));
-  if (old.length) notes.push(h('div.note', {}, h('p', {}, `Google Pay leaves out your stipend, interest, cash and automatic payments. Add a bank statement for ${old.map(a => a.name).join(', ').replace(/, ([^,]*)$/, ' and $1')} to get those.`), btn('Add statement', () => importView())));
-  if (notes.length) out.push(h('section.full', {}, h('h2', {}, 'Catch up'), notes));
-  const diff = tot - then, c = byCat(me).slice(0, 5), top = c[0]?.[1] || 1;
-  out.push(h('section', {}, h('h2', {}, 'Spent in ' + MN[+ym.slice(5) - 1]), h('p.big', {}, money(tot)), h('p.soft', {}, then ? diff === 0 ? 'The same as by this day last month.' : `${money(Math.abs(diff))} ${diff > 0 ? 'more' : 'less'} than by this day last month.` : 'Nothing recorded by this day last month.'),
-    c.length ? h('div.bars', { style: 'margin-top:1rem' }, c.map(([k, v]) => bar(k, v, top, null, ym))) : null, c.length ? btn('See all charts', () => go('charts'), '.bare') : null));
-  const rec = l.sort((a, b) => b.d.localeCompare(a.d) || (b.c || 0) - (a.c || 0)).slice(0, 7);
-  out.push(h('section', {}, h('h2', {}, 'Latest'), rec.length ? h('ul.list', {}, rec.map(txRow)) : h('p.soft', {}, 'Type a payment in the red bar above, like 250 lunch. Or add a bank statement and let it fill in the past.'), rec.length > 6 ? btn('See all entries', () => { filt = { q: '', acc: '', cat: '', ym: '' }; go('entries'); }, '.bare') : null));
-  return out;
+  const all = txs(), l = pick.acc ? all.filter(x => x.from === pick.acc || x.to === pick.acc) : all, P = prices(), A = accs().filter(a => a.kind !== 'inv'), one = pick.acc && R[pick.acc], cash = (one ? [{ id: pick.acc, ...one }] : A).reduce((t, a) => t + C.balance(R, a, all), 0), inv = accs().filter(a => a.kind === 'inv').reduce((t, a) => t + worth(a, all, P), 0);
+  const yms = [...new Set([today().slice(0, 7), ...all.map(x => x.d.slice(0, 7))])].sort().reverse(); if (!month) month = yms.find(m => all.some(x => x.d.startsWith(m))) || yms[0];
+  const cur = l.filter(x => x.d.startsWith(month)), parts = byCat(cur).filter(c => c[1] > 0), set = p => { Object.assign(pick, p); shown = 40; render(); };
+  const got = sum(cur.filter(x => x.type === 'in' && !isSpend(x.cat))), put = cur.reduce((t, x) => t + (x.type === 'move' ? (R[x.to]?.kind === 'inv' ? x.a : 0) - (R[x.from]?.kind === 'inv' ? x.a : 0) : 0), 0);
+  const nDays = new Date(Date.UTC(+month.slice(0, 4), +month.slice(5), 0)).getUTCDate(), days = Array.from({ length: nDays }, (_, i) => `${month}-${String(i + 1).padStart(2, '0')}`), dv = days.map(d => Math.max(0, spent(cur.filter(x => x.d === d && (!pick.cat || x.cat === pick.cat))))), dm = Math.max(1, ...dv);
+  const ms = Array.from({ length: 6 }, (_, i) => C.addMonths(month > C.addMonths(yms[0], -5) ? yms[0] : C.addMonths(month, 5), i - 5)), mv = ms.map(m => Math.max(0, spent(l.filter(x => x.d.startsWith(m) && (!pick.cat || x.cat === pick.cat))))), mm = Math.max(1, ...mv), list = h('div');
+  const short = p => p >= 1e7 ? '₹' + (p / 1e7).toFixed(1).replace('.0', '') + 'L' : p >= 1e5 ? '₹' + (p / 1e5).toFixed(p < 1e6 ? 1 : 0).replace('.0', '') + 'k' : p ? money(Math.round(p / 100) * 100) : '';
+  const draw = () => {
+    const q = pick.q.toLowerCase().trim(), f = (q ? l : cur).filter(x => (!q || `${x.n} ${x.p || ''} ${x.cat || ''} ${x.a / 100}`.toLowerCase().includes(q)) && (!pick.cat || x.cat === pick.cat) && (!pick.day || q || x.d === pick.day)).sort((a, b) => b.d.localeCompare(a.d) || (b.c || 0) - (a.c || 0)), out = []; let d, ul;
+    if (q) out.push(h('p.soft', { style: 'margin-top:.75rem' }, `${plural(f.length, 'entry', 'entries')} in all months, ${money(Math.max(0, spent(f)))} spent.`));
+    for (const x of f.slice(0, shown)) { if (x.d !== d) { d = x.d; out.push(h('h2.day', {}, dayName(d)), ul = h('ul.list')); } ul.append(txRow(x)); }
+    if (!f.length && !q) out.push(h('p.soft', { style: 'margin-top:1rem' }, 'Nothing here yet. Tap + to add a payment.')); if (f.length > shown) out.push(h('button.more', { type: 'button', onclick: () => { shown += 80; draw(); } }, 'Show more')); list.replaceChildren(...out);
+  }; draw();
+  const seen = [pick.cat && [pick.cat, () => set({ cat: '' })], pick.day && [dayName(pick.day), () => set({ day: '' })]].filter(Boolean);
+  return [h('section.first', {}, top('Bahi'), h('p.big', {}, money(Math.round(cash / 100) * 100)), h('p.soft', {}, one ? `in ${one.name}` : inv ? ['With investments ', h('span.num', {}, money(Math.round((cash + inv) / 100) * 100))] : 'in all your accounts'),
+    A.length > 1 ? h('div.accs', { role: 'group', 'aria-label': 'Account' }, [['', 'All'], ...A.map(a => [a.id, a.name])].map(([id, t]) => h('button', { type: 'button', 'aria-pressed': String(pick.acc === id), onclick: () => set({ acc: id }) }, t))) : null, nudge()),
+  h('section.month', {}, h('select', { 'aria-label': 'Month', onchange: e => { month = e.target.value; set({ day: '' }); } }, yms.map(m => h('option', { value: m, selected: m === month }, monthName(m))))),
+  h('section.trio', {}, [['In', got, 'in'], ['Out', spent(cur), 'out'], ['Invested', put, 'inv']].map(([t, v, c]) => h('div', {}, h('span', {}, t), h('b.num.' + c, {}, money(Math.round(v / 100) * 100))))),
+  parts.length ? h('section', {}, h('div.ring', {}, ring(parts.map(([t, v]) => ({ t, v, c: hue(t), dim: pick.cat && pick.cat !== t })), p => set({ cat: pick.cat === p.t ? '' : p.t })), h('div.legend', {}, parts.map(([t, v]) => h('button' + (pick.cat && pick.cat !== t ? '.dim' : ''), { type: 'button', 'aria-pressed': String(pick.cat === t), onclick: () => set({ cat: pick.cat === t ? '' : t }) }, dot(hue(t)), h('span', {}, t), h('b.num', {}, money(Math.round(v / 100) * 100)))))),
+    h('details', { open: pick.open, ontoggle: e => { pick.open = e.target.open; } }, h('summary', { style: 'margin-top:1rem' }, 'Day by day and month by month'),
+      h('p.cap', {}, `${pick.cat || 'Spending'} each day`), h('div.days', { role: 'group', 'aria-label': 'Spending each day' }, days.map((d, i) => h('button', { type: 'button', title: `${dayName(d)}: ${money(dv[i])}`, 'aria-label': `${dayName(d)}: ${money(dv[i])}`, 'aria-pressed': String(pick.day === d), onclick: () => set({ day: pick.day === d ? '' : d }) }, h('i', { style: `height:${dv[i] / dm * 100}%${pick.cat ? ';--c:' + hue(pick.cat) : ''}` })))), h('div.scale', { 'aria-hidden': 'true' }, [1, 8, 15, 22, nDays].map(n => h('span', {}, String(n)))),
+      h('p.cap', {}, `${pick.cat || 'Spending'} each month`), h('div.months', { role: 'group', 'aria-label': 'Spending each month' }, ms.map((m, i) => h('button', { type: 'button', 'aria-label': `${monthName(m)}: ${money(mv[i])}`, 'aria-pressed': String(m === month), onclick: () => { month = m; set({ day: '' }); } }, short(mv[i]), h('i', { style: `height:${mv[i] / mm * 68}%` }), monthName(m, 1)))))) : null,
+  h('section', {}, h('div.find', {}, h('input', { type: 'search', placeholder: 'Search', 'aria-label': 'Search all entries', value: pick.q, oninput: e => { pick.q = e.target.value; shown = 40; draw(); } })), h('div.chips', {}, seen.map(([t, on]) => h('button.tag', { type: 'button', 'aria-label': 'Stop showing only ' + t, onclick: on }, t, ' ×'))), list)];
 }
-function bar(name, v, max, prev, per) {
-  const tip = `${name}: ${money(v)}` + (prev != null ? `, before: ${money(prev)}` : '');
-  return h('button.cat', { type: 'button', title: tip, 'aria-label': tip + '. Show entries', onclick: () => { filt = { q: '', acc: '', cat: name, ym: per }; go('entries'); } }, h('span', {}, name), h('b', {}, money(v)), h('div.track', {}, h('i', { style: `width:${v / max * 100}%` }), prev ? h('u', { style: `left:${Math.min(100, prev / max * 100)}%` }) : null));
-}
-function charts() {
-  const l = txs(), yr = span === 'year', per = yr ? month.slice(0, 4) : month, old = yr ? String(per - 1) : C.addMonths(month, -1), cur = spentIn(l, per), pre = Object.fromEntries(byCat(spentIn(l, old))), c = byCat(cur), max = Math.max(1, ...c.map(x => x[1]), ...Object.values(pre)), got = sum(l.filter(x => x.type === 'in' && x.d.startsWith(per)));
-  const inv = sum(l.filter(x => x.type === 'move' && R[x.to]?.kind === 'inv' && x.d.startsWith(per))), end = yr ? per >= today().slice(0, 4) : month >= today().slice(0, 7);
-  const step = n => { month = yr ? `${+per + n}-${month.slice(5)}` : C.addMonths(month, n); render(); };
-  const last = yr ? per + '-12' : month > C.addMonths(today().slice(0, 7), -6) ? today().slice(0, 7) : C.addMonths(month, 5), ms = Array.from({ length: 12 }, (_, i) => C.addMonths(last, i - 11)), vals = ms.map(m => sum(spentIn(l, m))), top = Math.max(1, ...vals);
-  const short = p => p >= 1e7 ? (p / 1e7).toFixed(1).replace('.0', '') + 'L' : p >= 1e5 ? (p / 1e5).toFixed(p < 1e6 ? 1 : 0).replace('.0', '') + 'k' : Math.round(p / 100);
-  return [h('div.head', {}, h('div.step', {}, h('button', { type: 'button', 'aria-label': 'Earlier', onclick: () => step(-1) }, '‹'), h('b', {}, yr ? per : monthName(month)), h('button', { type: 'button', 'aria-label': 'Later', disabled: end, onclick: () => step(1) }, '›')),
-    h('div.seg', {}, ['month', 'year'].map(s => h('button', { type: 'button', 'aria-pressed': String(span === s), onclick: () => { span = s; render(); } }, s === 'month' ? 'Month' : 'Year')))),
-  h('section', {}, h('h2', {}, 'Where it went'), h('p.big', {}, money(sum(cur))), h('p.soft', { style: 'margin-bottom:1rem' }, `${money(got)} received. ${money(inv)} put into investments.`),
-    c.length ? [h('div.bars', {}, c.map(([k, v]) => bar(k, v, max, pre[k] || null, per))), Object.keys(pre).length ? h('div.key', {}, h('span', {}, h('i'), yr ? per : monthName(month)), h('span', {}, h('u'), yr ? old : monthName(old))) : null] : h('p.soft', {}, 'No spending recorded for this period.')),
-  h('section', {}, h('h2', {}, 'Month by month'), h('div.cols', { role: 'group', 'aria-label': 'Spending in each month' }, ms.map((m, i) => h('button', { type: 'button', title: `${monthName(m)}: ${money(vals[i])}`, 'aria-label': `${monthName(m)}: ${money(vals[i])}`, 'aria-pressed': String(!yr && m === month), onclick: () => { month = m; span = 'month'; render(); } }, vals[i] ? short(vals[i]) : '', h('i', { style: `height:${vals[i] / top * 84}%` })))), h('div.labs', { 'aria-hidden': 'true' }, ms.map(m => h('span', {}, monthName(m, 1)))))];
-}
-function entries() {
-  const box = h('div'), draw = () => {
-    const q = filt.q.toLowerCase(), l = txs().filter(x => (!q || `${x.n} ${x.p || ''} ${x.cat || ''} ${x.a / 100}`.toLowerCase().includes(q)) && (!filt.acc || x.from === filt.acc || x.to === filt.acc) && (!filt.cat || (filt.cat === '~move' ? x.type === 'move' : x.cat === filt.cat)) && (!filt.ym || x.d.startsWith(filt.ym))).sort((a, b) => b.d.localeCompare(a.d) || (b.c || 0) - (a.c || 0));
-    const out = [h('p.soft', { style: 'margin-top:.75rem' }, `${plural(l.length, 'entry', 'entries')}. Spent ${money(sum(l.filter(x => x.type === 'out')))}, received ${money(sum(l.filter(x => x.type === 'in')))}.`)]; let d, ul;
-    for (const x of l.slice(0, shown)) { if (x.d !== d) { d = x.d; const s = sum(l.filter(y => y.d === d && y.type === 'out')); out.push(h('div.day', {}, h('span', {}, dayName(d)), h('span', {}, s ? money(s) : '')), ul = h('ul.list')); } ul.append(txRow(x)); }
-    if (l.length > shown) out.push(btn('Show more', () => { shown += 100; draw(); })); box.replaceChildren(...out);
-  };
-  const sel = (k, label, opts) => h('select', { 'aria-label': label, onchange: e => { filt[k] = e.target.value; shown = 60; draw(); } }, h('option', { value: '' }, label), opts.map(([v, t]) => h('option', { value: v, selected: filt[k] === v }, t)));
-  const yms = [...new Set(txs().map(x => x.d.slice(0, 7)))].sort().reverse(); if (filt.ym && !yms.includes(filt.ym)) yms.unshift(filt.ym);
-  draw();
-  return [h('section', {}, h('div.filters', {}, h('input', { type: 'search', placeholder: 'Search', 'aria-label': 'Search entries', value: filt.q, oninput: e => { filt.q = e.target.value; draw(); } }), sel('ym', 'All months', yms.map(m => [m, m.length === 4 ? m : monthName(m)])), sel('cat', 'All categories', [...cats('out'), ...cats('in')].map(c => [c, c]).concat([['~move', 'Moved between accounts']])), sel('acc', 'All accounts', accs().map(a => [a.id, a.name]))), box)];
-}
-function accounts() {
-  const l = txs(), P = prices(), all = accs(), bank = all.filter(a => a.kind !== 'inv'), inv = all.filter(a => a.kind === 'inv'), H = inv.map(a => [a, C.holding(R, a, l, P[a.id])]), a1 = bank.reduce((t, a) => t + worth(a, l, P), 0), a2 = H.reduce((t, [, x]) => t + x.value, 0), put = H.reduce((t, [, x]) => t + x.put, 0);
-  const gain = (v, p) => p ? `${v >= p ? 'up' : 'down'} ${money(Math.abs(v - p))} (${(Math.abs(v - p) / p * 100).toFixed(1)}%)` : '';
-  return [h('section', {}, h('h2', {}, 'Everything you have'), h('p.big', {}, money(a1 + a2))),
-    h('section', {}, h('div.head', {}, h('h2', {}, 'Bank and cash'), h('div.acts', {}, btn('Move money', () => edit(null, { type: 'move', from: usual(), to: bank.find(a => a.id !== usual())?.id })), btn('Add account', () => accDialog(null, 'bank')))),
-      h('ul.list', {}, bank.map(a => h('li', {}, h('button.row', { type: 'button', onclick: () => accDialog(a.id) }, h('div.g', {}, h('b', {}, a.name), h('span', {}, a.kind === 'cash' ? 'Money in hand' : a.sd ? `Statement added up to ${dayName(a.sd)}` : 'No statement added yet')), h('div.amt', {}, money(worth(a, l, P)))))))),
-    h('section', {}, h('div.head', {}, h('h2', {}, 'Investments'), btn('Add investment', () => accDialog(null, 'inv'))),
-      inv.length ? [h('p', { style: 'margin-bottom:.5rem' }, `Worth ${money(a2)}. You put in ${money(put)}. ${put ? 'It is ' + gain(a2, put) + '.' : ''}`), h('ul.list', {}, H.map(([a, x]) => h('li', {}, h('button.row', { type: 'button', onclick: () => accDialog(a.id) }, h('div.g', {}, h('b', {}, a.name), h('span', {}, `Put in ${money(x.put)}, ${a.code ? P[a.id]?.length ? 'price of ' + dayName(x.on) : 'waiting for the price' : 'value set ' + dayName(a.bd)}`)), h('div.amt', {}, money(x.value), h('small', {}, gain(x.value, x.put)))))))]
-        : h('p.soft', {}, 'Add a mutual fund and its value updates by itself every day. For anything else, such as a fixed deposit or gold, you set the value when you like.'))];
+const sort3 = a => a.code ? 'Mutual funds' : /gold/i.test(a.name) ? 'Gold' : 'Other';
+function investments() {
+  const l = txs(), P = prices(), H = accs().filter(a => a.kind === 'inv').map(a => [a, C.holding(R, a, l, P[a.id])]).sort((a, b) => b[1].value - a[1].value), v = H.reduce((t, x) => t + x[1].value, 0), put = H.reduce((t, x) => t + x[1].put, 0), T = { Gold: '#CF8143', 'Mutual funds': '#3B678C', Other: '#8A8474' }, m = {}, pc = (a, b) => b ? `${a >= b ? '+' : '−'}${(Math.abs(a - b) / b * 100).toFixed(1)}%` : '', cl = (a, b) => a >= b ? 'in' : 'out';
+  for (const [a, x] of H) m[sort3(a)] = (m[sort3(a)] || 0) + x.value; const parts = Object.entries(m).filter(x => x[1] > 0).sort((a, b) => b[1] - a[1]);
+  return [h('section.first', {}, top('Investments'), h('p.big', {}, money(Math.round(v / 100) * 100)), H.length ? h('p.num.' + cl(v, put), {}, `${v >= put ? '+' : '−'}${money(Math.round(Math.abs(v - put) / 100) * 100)} (${pc(v, put)})`) : h('p.soft', {}, 'Tap + to add a fund, gold or a deposit. Mutual fund values update by themselves.')),
+    parts.length > 1 ? h('section', {}, h('div.ring', {}, ring(parts.map(([t, x]) => ({ t, v: x, c: T[t] }))), h('div.legend', {}, parts.map(([t, x]) => h('div.row', { style: 'min-height:2.25rem;padding:0' }, dot(T[t]), h('div.g', {}, t), h('span.num.soft', {}, money(Math.round(x / 100) * 100))))))) : null,
+    H.length ? h('section', {}, h('ul.list', {}, H.map(([a, x]) => h('li', {}, h('button.row', { type: 'button', onclick: () => accDialog(a.id) }, dot(T[sort3(a)]), h('div.g', {}, h('b', {}, a.name), h('span', {}, `Put in ${money(x.put)}${a.code && !P[a.id]?.length ? ', waiting for the price' : ''}`)), h('div.amt', {}, money(Math.round(x.value / 100) * 100), h('small.' + cl(x.value, x.put), {}, pc(x.value, x.put)))))))) : null].filter(Boolean);
 }
 function welcome() {
-  const on = new Set(['Cash']), box = h('div.stack'), vals = {};
-  const draw = () => box.replaceChildren(...[...on].map(n => h('label.f', {}, `${n} balance right now`, h('input', { type: 'text', inputmode: 'decimal', placeholder: 'You can leave this empty', value: vals[n] || '', oninput: e => { vals[n] = e.target.value; } }))));
-  const chips = h('div.chips'), pool = ['SBI', 'Canara', 'Federal', 'HDFC', 'ICICI', 'Axis', 'Kotak', 'Union', 'Cash'];
-  const dc = () => chips.replaceChildren(...pool.map(n => h('button', { type: 'button', 'aria-pressed': String(on.has(n)), onclick: () => { on.has(n) ? on.delete(n) : on.add(n); dc(); draw(); } }, n)), h('button', { type: 'button', onclick: () => dialog(form1('Another bank', 'Name', v => { pool.splice(-1, 0, v); on.add(v); dc(); draw(); })) }, 'Another bank')); dc(); draw();
-  return [h('section', {}, h('h2', {}, 'Which accounts do you use?'), chips), h('section', {}, box, h('div.acts', { style: 'margin-top:1rem' }, btn('Start', () => {
-    const ch = {}; let o = 0; for (const n of pool.filter(n => on.has(n))) ch[uid() + o] = { k: 'acc', name: n, kind: n === 'Cash' ? 'cash' : 'bank', bal: C.toPaise(vals[n]) || 0, ...(n === 'Cash' || C.toPaise(vals[n]) != null ? { bd: today(), bt: now() } : {}), o: o++ };
-    if (!o) return toast('Pick at least one account.'); commit(ch); }, '.main'), btn('I already use Bahi', syncDialog), btn('Add a file', settings)))];
+  const on = new Set(), chips = h('div.chips'), pool = ['SBI', 'Canara', 'Federal', 'HDFC', 'ICICI', 'Axis', 'Kotak', 'Cash'];
+  const dc = () => chips.replaceChildren(...pool.map(n => h('button', { type: 'button', 'aria-pressed': String(on.has(n)), onclick: () => { on.has(n) ? on.delete(n) : on.add(n); dc(); } }, n)), h('button', { type: 'button', onclick: () => dialog(form1('Another bank', 'Name', v => { pool.splice(-1, 0, v); on.add(v); dc(); })) }, 'Another')); dc();
+  return [h('section.first', {}, top('Bahi'), h('h2', { style: 'margin:1.5rem 0 .25rem' }, 'Which accounts do you use?'), h('p.soft', { style: 'margin-bottom:1rem' }, 'You can set their balances later.'), chips, h('div.stack', { style: 'margin-top:1.5rem' }, btn('Start', () => {
+    const ch = {}; let o = 0; for (const n of pool.filter(n => on.has(n))) ch[uid() + o] = { k: 'acc', name: n, kind: n === 'Cash' ? 'cash' : 'bank', bal: 0, ...(n === 'Cash' ? { bd: today(), bt: now() } : {}), o: o++ }; if (!o) return toast('Pick at least one account.'); commit(ch); }, '.main.wide'), btn('I have a data file', pickFile, '.wide')))];
 }
 const form1 = (title, label, ok, val = '') => { const i = h('input', { type: 'text', required: true, value: val }); return h('form', { onsubmit: e => { e.preventDefault(); if (i.value.trim()) { closeDlg(); ok(i.value.trim()); } } }, h('h2', {}, title), h('label.f', {}, label, i), h('div.acts', {}, h('button.btn.main', {}, 'Save'), btn('Cancel', closeDlg))); };
 
 // ---------- sorting unknown payees ----------
-function sortView() {
+function sortView(skip = []) {
   const g = {}; for (const x of txs()) if (x.s) (g[x.type + C.key(x.p || x.n) + (MANY.test(x.p) ? x.id : '')] ||= []).push(x);
-  const L = Object.values(g).sort((a, b) => b.length - a.length || sum(b) - sum(a)); if (!L.length) { closeDlg(); return toast('Everything is sorted.'); }
-  const used = type => { const m = Object.fromEntries(byCat(txs().filter(x => x.type === type && !x.s).map(x => ({ ...x, a: 1 })))); return cats(type).filter(c => c !== 'Unaccounted').sort((a, b) => (m[b] || 0) - (m[a] || 0)); };
-  const U = { out: used('out'), in: used('in') };
-  const file = (xs, p) => { const ch = {}; for (const { id, ...x } of xs) { const y = { ...R[id], ...p(x) }; delete y.s; if (y.type === 'move') delete y.cat; ch[id] = y; const j = C.absorb({ ...R, ...ch }, id, y); if (j) { ch[id] = { ...y, b: [...(y.b || []), ...R[j].b] }; ch[j] = { ...R[j], x: 1 }; } } Object.assign(ch, learn({ ...xs[0], ...ch[xs[0].id] })); commit(ch); sortView(); };
-  dialog(h('div.stack', {}, h('div.head', {}, h('h2', {}, `${plural(L.length, 'name')} to sort`), btn('Close', closeDlg)), h('p.soft', {}, 'Choose once for each name. Future payments to it are filed the same way.'), h('ul.list.sorts', {}, L.slice(0, 40).map(xs => {
-    const t = xs[0].type; return h('li', {}, h('div.row', {}, h('div.g', {}, h('b', {}, xs[0].n), h('span', {}, `${xs.length > 1 ? xs.length + ' payments, latest ' : ''}${dayName(xs.map(x => x.d).sort().at(-1))}${xs.length < 2 ? ', ' + accName(t === 'in' ? xs[0].to : xs[0].from) : ''}`)), h('div.amt' + (t === 'in' ? '.in' : ''), {}, (t === 'in' ? '+' : '') + money(sum(xs)))),
-      h('div.chips', {}, U[t].slice(0, 6).map(c => h('button', { type: 'button', onclick: () => file(xs, () => ({ cat: c })) }, c)), h('select', { 'aria-label': 'More choices', onchange: e => { const v = e.target.value; if (v[0] === '>') file(xs, x => ({ type: 'move', from: t === 'in' ? v.slice(1) : x.from, to: t === 'in' ? x.to : v.slice(1) })); else if (v) file(xs, () => ({ cat: v })); } }, h('option', { value: '' }, 'More'), U[t].slice(6).map(c => h('option', { value: c }, c)), accs().filter(a => a.id !== (t === 'in' ? xs[0].to : xs[0].from)).map(a => h('option', { value: '>' + a.id }, `${t === 'in' ? 'Moved from' : 'Moved to'} my ${a.name}`))))); }))));
+  const L = Object.entries(g).filter(([k]) => !skip.includes(k)).sort((a, b) => sum(b[1]) - sum(a[1])); if (!L.length) { closeDlg(); return toast(skip.length ? 'That is all for now.' : 'Everything is sorted.'); }
+  const [k, xs] = L[0], t = xs[0].type, m = {}; for (const x of txs()) if (!x.s && x.cat) m[x.cat] = (m[x.cat] || 0) + 1;
+  const file = (xs, p) => { const ch = {}; for (const { id, ...x } of xs) { const y = { ...R[id], ...p(x) }; delete y.s; if (y.type === 'move') delete y.cat; ch[id] = y; const j = C.absorb({ ...R, ...ch }, id, y); if (j) { ch[id] = { ...y, b: [...(y.b || []), ...R[j].b] }; ch[j] = { ...R[j], x: 1 }; } } Object.assign(ch, learn({ ...xs[0], ...ch[xs[0].id] })); commit(ch); sortView(skip); };
+  const best = [...cats('out')].filter(c => c !== 'Unaccounted').sort((a, b) => (m[b] || 0) - (m[a] || 0)), show = t === 'in' ? [...cats('in'), ...best.slice(0, 3)] : best, own = accs().filter(a => a.id !== (t === 'in' ? xs[0].to : xs[0].from)), rest = h('div.chips');
+  const chip = c => h('button', { type: 'button', onclick: () => file(xs, () => ({ cat: c })) }, dot(isSpend(c) ? hue(c) : '#2C5440'), c);
+  dialog(h('div.stack', {}, h('div.head', {}, h('span.soft', {}, `${L.length} left`), btn('Done for now', closeDlg, '.bare')), h('div', {}, h('h2', {}, xs[0].n), h('p.big.' + t, {}, (t === 'in' ? '+' : '−') + money(sum(xs))), h('p.soft', {}, xs.length > 1 ? `${xs.length} payments, last on ${dayName(xs.map(x => x.d).sort().at(-1))}` : dayName(xs[0].d))),
+    t === 'in' ? h('p.soft', {}, 'If this is money paid back to you, choose what it was for.') : null, h('div.chips', {}, show.slice(0, 7).map(chip), h('button', { type: 'button', onclick: e => { e.target.remove(); rest.replaceChildren(...show.slice(7).map(chip), ...(t === 'in' ? best.slice(3).map(chip) : []), ...own.map(a => h('button', { type: 'button', onclick: () => file(xs, x => ({ type: 'move', from: t === 'in' ? a.id : x.from, to: t === 'in' ? x.to : a.id })) }, `${t === 'in' ? 'From' : 'To'} my ${a.name}`))); } }, 'More')), rest, btn('Skip', () => sortView([...skip, k]), '.bare')));
 }
 
 // ---------- editing one entry ----------
 function edit(id, seed) {
-  const x = id ? { ...R[id] } : { k: 'tx', a: 0, d: today(), n: '', type: 'out', cat: 'Other', from: usual(), ...seed }, rec = x.rec && R[x.rec] && !R[x.rec].x ? x.rec : null; let type = x.type;
-  const amt = h('input', { type: 'text', inputmode: 'decimal', required: true, value: x.a ? String(x.a / 100) : '' }), n = h('input', { type: 'text', value: x.n || '' }), d = h('input', { type: 'date', required: true, value: x.d }), rep = h('input', { type: 'checkbox', checked: !!rec }), rest = h('div.stack'), err = h('p.err');
-  const opts = (l, v) => l.map(([k, t]) => h('option', { value: k, selected: k === v }, t)); let cat, from, to;
+  const x = id ? { ...R[id] } : { k: 'tx', a: 0, d: today(), n: '', type: 'out', cat: cats('out')[0], from: usual(), ...seed }, rec = x.rec && R[x.rec] && !R[x.rec].x ? x.rec : null, T = [['out', 'Spent', '--c:var(--out)'], ['in', 'Received', '--c:var(--in)'], ['move', 'Transfer', '--c:var(--inv)']]; let type = x.type, chose = !!id || !!seed?.cat, cat, from, to;
+  const amt = h('input', { type: 'text', inputmode: 'decimal', required: true, placeholder: '0', 'aria-label': 'Amount in rupees', value: x.a ? String(x.a / 100) : '' }), n = h('input.line', { type: 'text', placeholder: 'What was it for?', 'aria-label': 'What was it for?', value: x.n || '', autocapitalize: 'sentences', oninput: () => guess() }), d = h('input', { type: 'date', required: true, value: x.d }), rep = h('input', { type: 'checkbox', checked: !!rec }), rest = h('div.stack'), err = h('p.err'), seg = h('div.seg'), box = h('div');
+  const opts = (l, v) => l.map(([k, t]) => h('option', { value: k, selected: k === v }, t)), A = f => accs().filter(f).map(a => [a.id, a.name]);
+  const guess = () => { if (chose || type === 'move') return; const p = C.parseEntry(`1 ${n.value}`, { accs: [], R, today: today(), from: '' }); if (p?.cat && p.type === type) { if ([...cat.options].some(o => o.value === p.cat)) cat.value = p.cat; } };
   const draw = () => {
-    const A = accs().map(a => [a.id, a.name]), B = accs().filter(a => a.kind !== 'inv').map(a => [a.id, a.name]);
-    cat = h('select', { onchange: () => { if (cat.value !== '+') return; cat.value = cats(type)[0]; newCat(type, c => { cat.append(h('option', { value: c }, c)); cat.value = c; }); } }, opts([...new Set([...cats(type), x.cat].filter(c => c && (type === 'in') === (C.EARN.includes(c) || (R.pref?.earn || []).includes(c)) || cats(type).includes(c)))].map(c => [c, c]), x.cat || cats(type)[0]), h('option', { value: '+' }, 'New category')); if (!cat.value) cat.selectedIndex = 0;
-    from = h('select', {}, opts(type === 'move' ? A : B, x.from || usual())); to = h('select', {}, opts(type === 'move' ? A : B, x.to || (type === 'move' ? A.find(a => a[0] !== from.value)?.[0] : usual())));
-    seg.replaceChildren(...[['out', 'Spent'], ['in', 'Received'], ['move', 'Moved']].map(([k, t]) => h('button', { type: 'button', 'aria-pressed': String(type === k), onclick: () => { type = k; draw(); } }, t)));
-    rest.replaceChildren(...(type === 'move' ? [h('div.two', {}, h('label.f', {}, 'From', from), h('label.f', {}, 'To', to))] : [h('div.two', {}, h('label.f', {}, 'Category', cat), h('label.f', {}, type === 'in' ? 'Into' : 'Paid from', type === 'in' ? to : from))]), newBox);
+    const def = type === 'in' ? cats('in')[0] : cats('out')[0], cv = (type === 'in' ? [...cats('in'), ...cats('out')] : cats('out')).includes(x.cat) && (type === x.type) ? x.cat : def;
+    cat = h('select', { onchange: () => { chose = true; if (cat.value === '+') { cat.value = def; newCat(); } } }, type === 'in' ? [h('optgroup', { label: 'Income' }, opts(cats('in').map(c => [c, c]), cv)), h('optgroup', { label: 'Money paid back for' }, opts(cats('out').map(c => [c, c]), cv))] : opts(cats('out').map(c => [c, c]), cv), h('option', { value: '+' }, 'New category'));
+    const any = type === 'move' ? A(() => true) : A(a => a.kind !== 'inv'); from = h('select', {}, opts(any, x.from || usual())); to = h('select', {}, opts(any, x.to || (type === 'move' ? any.find(a => a[0] !== (x.from || usual()))?.[0] : usual())));
+    seg.replaceChildren(...T.map(([k, t, c]) => h('button', { type: 'button', style: c, 'aria-pressed': String(type === k), onclick: () => { type = k; draw(); guess(); } }, t)));
+    rest.replaceChildren(h('div.two', {}, type === 'move' ? [h('label.f', {}, 'From', from), h('label.f', {}, 'To', to)] : [h('label.f', {}, 'Category', cat), h('label.f', {}, 'Account', type === 'in' ? to : from)]));
   };
-  const newBox = h('div'), newCat = (t, ok) => { const i = h('input', { type: 'text', placeholder: 'Category name', 'aria-label': 'New category name' }); newBox.replaceChildren(h('div.acts', {}, i, btn('Add category', () => { const c = i.value.trim(); if (!c || cats(t).includes(c)) return; pref({ [t === 'in' ? 'earn' : 'spend']: [...(R.pref?.[t === 'in' ? 'earn' : 'spend'] || []), c] }); ok(c); newBox.replaceChildren(); }))); i.focus(); };
-  const seg = h('div.seg', { style: 'justify-self:start' }); draw();
+  const newCat = () => { const i = h('input', { type: 'text', placeholder: 'Category name', 'aria-label': 'New category name' }), f = type === 'in' ? 'earn' : 'spend'; box.replaceChildren(h('div.acts', {}, i, btn('Add category', () => { const c = i.value.trim(); if (!c || cats(type).includes(c)) return; pref({ [f]: [...(R.pref?.[f] || []), c] }); x.cat = c; x.type = type; draw(); box.replaceChildren(); }))); i.focus(); };
+  draw(); const quick = !id && !seed?.a ? frequent() : [];
   dialog(h('form', { onsubmit: e => {
     e.preventDefault(); const a = Math.abs(C.toPaise(amt.value) || 0); if (!a) return err.textContent = 'Enter an amount, such as 250.';
     if (type === 'move' && from.value === to.value) return err.textContent = 'Choose two different accounts.';
     const y = { ...x, type, a, d: d.value, n: n.value.trim() }; delete y.cat; delete y.from; delete y.to; delete y.s; if (type !== 'in') y.from = from.value; if (type !== 'out') y.to = to.value; if (type !== 'move') y.cat = cat.value; if (!id) y.c = now();
-    const nid = id || uid(), ch = { [nid]: y }, j = C.absorb(R, nid, y); if (j) { y.b = [...(y.b || []), ...R[j].b]; ch[j] = { ...R[j], x: 1 }; }
-    if (!id || x.cat !== y.cat || x.n !== y.n || x.type !== y.type || x.to !== y.to) Object.assign(ch, y.n || y.p ? learn(y) : {});
-    // The same new name and category also go to other unsorted payments to this payee.
-    if (y.p) for (const o of txs()) if (o.id !== nid && o.s && C.key(o.p) === C.key(y.p) && o.type === y.type) { const { id: oid, s, ...z } = o; ch[oid] = { ...z, cat: y.cat, n: y.n }; }
+    const nid = id || uid(), ch = { [nid]: y }, j = C.absorb(R, nid, y), old = before([nid]); if (j) { y.b = [...(y.b || []), ...R[j].b]; ch[j] = { ...R[j], x: 1 }; }
+    if ((!id || x.cat !== y.cat || x.n !== y.n || x.type !== y.type || x.to !== y.to) && (y.n || y.p) && !(type === 'move' && !id && !y.n)) Object.assign(ch, learn(y));
+    if (y.p) for (const o of txs()) if (o.id !== nid && o.s && C.key(o.p) === C.key(y.p) && o.type === y.type) { const { id: oid, s, ...z } = o; ch[oid] = { ...z, cat: y.cat, n: y.n }; } // other unsorted payments to this name
     if (rep.checked) { const rid = rec || uid() + 'r', { type: t, a: a1, n: n1, cat: c1, from: f1, to: t1 } = y; y.rec = rid; ch[rid] = { k: 'rec', day: +y.d.slice(8), start: rec ? R[rec].start : C.addMonths(y.d.slice(0, 7), 1), tx: JSON.parse(JSON.stringify({ type: t, a: a1, n: n1, cat: c1, from: f1, to: t1 })) }; } else if (rec) { ch[rec] = { ...R[rec], x: 1 }; delete y.rec; }
-    closeDlg(); commit(ch); toast(id ? 'Saved' : 'Added'); if (rep.checked && !rec) runRepeats();
-  } }, h('h2', {}, id ? 'Edit entry' : 'New entry'), seg, h('div.two', {}, h('label.f', {}, 'Amount', amt), h('label.f', {}, 'Date', d)), h('label.f', {}, 'Name', n), rest, h('label.check', {}, rep, h('span', {}, 'Repeats every month. It is added for you on this date.')), (x.b || []).length ? h('p.soft.small', {}, ((x.b || []).some(b => b[0] === 'b') ? 'Confirmed by your bank statement' : 'From your Google Pay statement') + (x.p && x.p !== x.n ? ` as “${x.p}”.` : '.')) : null, err,
-    h('div.acts', {}, h('button.btn.main', {}, 'Save'), btn('Cancel', closeDlg), id && btn('Delete', () => { const old = before([id]); closeDlg(); commit({ [id]: { ...R[id], x: 1 } }); toast('Deleted', 'Undo', () => commit(old)); }, '.push'))));
+    closeDlg(); if (!id) { month = y.d.slice(0, 7); pick.day = pick.cat = pick.q = ''; } commit(ch); id ? toast('Saved') : toast('Added', 'Undo', () => commit(old)); if (rep.checked && !rec) runRepeats();
+  } }, seg, h('label.cash', {}, h('span', {}, '₹'), amt), quick.length ? h('div.chips', {}, quick.map(q => h('button', { type: 'button', onclick: () => { closeDlg(); month = today().slice(0, 7); add([{ ...q, d: today() }]); } }, `${q.n} ${money(q.a)}`))) : null, n, rest, box, h('label.f', {}, 'Date', d),
+    h('details', { open: !!rec }, h('summary', {}, 'More'), h('label.check', {}, rep, h('span', {}, 'Repeats every month, added on this date')), (x.b || []).length ? h('p.soft.small', {}, ((x.b || []).some(b => b[0] === 'b') ? 'Confirmed by your bank statement' : 'From your Google Pay statement') + (x.p && x.p !== x.n ? ` as “${x.p}”.` : '.')) : null, id ? btn('Delete this entry', () => { const old = before([id]); closeDlg(); commit({ [id]: { ...R[id], x: 1 } }); toast('Deleted', 'Undo', () => commit(old)); }) : null), err,
+    h('div.stack', { style: 'gap:.25rem' }, h('button.btn.main.wide', {}, id ? 'Save' : 'Save entry'), btn('Cancel', closeDlg, '.bare.wide')))); if (!id) amt.focus();
 }
 function runRepeats() { const n = C.dueRepeats(R, today(), now()); if (Object.keys(n).length) commit(n); }
 
@@ -197,7 +176,7 @@ function accDialog(id, kind) {
     find.oninput = () => { clearTimeout(tm); tm = setTimeout(async () => { if (find.value.trim().length < 3) return; hits.replaceChildren(h('li.soft', {}, 'Searching')); try { const r = await (await fetch('https://api.mfapi.in/mf/search?q=' + encodeURIComponent(find.value.trim()))).json(); hits.replaceChildren(...(r.length ? r.slice(0, 12).map(f => h('li', {}, h('button.row', { type: 'button', onclick: () => { code = f.schemeCode; fund = f.schemeName; if (!name.value) name.value = fund.split(/\s+-|\(/)[0].replace(/\s+fund$/i, ''); draw(); } }, f.schemeName))) : [h('li.soft', {}, 'No fund found. Try fewer words.')])); } catch { hits.replaceChildren(h('li', {}, 'The fund price service could not be reached. Check your connection, or set the value by hand.')); } }, 450); };
     const draw = () => box.replaceChildren(...(code ? [h('p', {}, fund), h('label.f', {}, 'Units you hold now (shown in your fund app)', units), btn('Set the value by hand instead', () => { code = null; draw(); }, '.bare')] : [h('label.f', {}, 'Worth now', val), h('label.f', {}, 'If it is a mutual fund, find it here and the value updates by itself', find), hits])); draw();
     return dialog(h('form', { onsubmit: e => { e.preventDefault(); const p = num(put.value || '0'), v = num(val.value || '0'), u = parseFloat(String(units.value).replace(/,/g, '')) || 0; if (p == null || v == null) return err.textContent = 'Use plain numbers, such as 25000.';
-      commit({ [id || uid()]: { ...a, name: name.value.trim(), put: p, bal: code ? p : v, bd: t, bt: now(), code, fund, units: code ? u : 0, o: a.o ?? accs().length } }); closeDlg(); loadNavs(); } }, h('h2', {}, id ? a.name : 'Add an investment'), h('label.f', {}, 'Name', name), h('label.f', {}, 'Total you have put in so far', put), box, h('p.soft.small', {}, `After this, type “5000 to ${(a.name || name.value || 'fund').split(' ')[0].toLowerCase()}” when you invest more. It is counted as money moved, not spent.`), err, h('div.acts', {}, h('button.btn.main', {}, 'Save'), btn('Cancel', closeDlg), hide)));
+      commit({ [id || uid()]: { ...a, name: name.value.trim(), put: p, bal: code ? p : v, bd: t, bt: now(), code, fund, units: code ? u : 0, o: a.o ?? accs().length } }); closeDlg(); loadNavs(); } }, h('h2', {}, id ? a.name : 'Add an investment'), h('label.f', {}, 'Name', name), h('label.f', {}, 'Total you have put in so far', put), box, h('p.soft.small', {}, `After this, when you invest more, tap + and choose Transfer to it.`), err, h('div.acts', {}, h('button.btn.main', {}, 'Save'), btn('Cancel', closeDlg), hide)));
   }
   const cur = id ? C.balance(R, { id, ...a }, l) : 0, bal = h('input', { type: 'text', inputmode: 'decimal', value: id ? String(cur / 100) : '' }), gap = h('input', { type: 'checkbox', checked: true }), msg = h('div'), use = h('input', { type: 'checkbox', checked: id ? usual() === id : !accs().length });
   bal.oninput = () => { const v = num(bal.value); msg.replaceChildren(...(id && v != null && v !== cur ? [h('label.check', {}, gap, h('span', {}, v < cur ? `${money(cur - v)} is missing. Record it as unaccounted spending, so your totals stay right.` : `${money(v - cur)} extra. Record it as other income.`))] : [])); };
@@ -214,7 +193,7 @@ async function loadNavs(force) {
     const list = (j.data || []).map(r => [C.parseDate(r.date), parseFloat(r.nav)]).filter(r => r[0] && r[1] > 0 && r[0] >= from).sort((x, y) => x[0].localeCompare(y[0]));
     if (list.length) { navs[a.code] = { at: now(), from: a.bd, list }; ch = true; }
   } catch {}
-  if (ch) { LS.set('navs', navs); if (view === 'accounts' && !$('#dlg').open) render(); }
+  if (ch) { LS.set('navs', navs); stale = true; refresh(); }
 }
 
 // ---------- statements ----------
@@ -248,12 +227,13 @@ function importView(acc, shared) {
     const draw = () => {
       if (labels.some(l => !map[l])) return res.replaceChildren(h('p.err', {}, 'Choose which of your accounts each bank is.'));
       const p = C.planGpay(R, g, map, now()), k = p.count, n = Object.values(p.N).filter(x => x.k === 'tx').length;
-      res.replaceChildren(...[h('p', {}, `${plural(g.rows.length, 'payment')} from ${dayName(g.from)} to ${dayName(g.to)}. Sent ${money(g.sent)}, received ${money(g.got)}.`),
-        h('ul', { style: 'padding-left:1.25rem' }, k.fresh ? h('li', {}, `${k.fresh} new`) : null, k.matched ? h('li', {}, `${k.matched} matched with what you had already recorded`) : null, k.moves ? h('li', {}, `${plural(k.moves, 'move')} between your own accounts`) : null, k.known ? h('li', {}, `${k.known} already here from an earlier statement`) : null, k.sort ? h('li', {}, `${k.sort} will need a category`) : null),
+      res.replaceChildren(...[h('div', {}, h('h2', {}, plural(g.rows.length, 'payment')), h('p.soft', {}, `${dayName(g.from)} to ${dayName(g.to)}`)),
+        h('details', {}, h('summary', {}, 'What will be added'), h('ul', { style: 'padding-left:1.25rem' }, k.fresh ? h('li', {}, `${k.fresh} new`) : null, k.matched ? h('li', {}, `${k.matched} matched with what you had already recorded`) : null, k.moves ? h('li', {}, `${plural(k.moves, 'move')} between your own accounts`) : null, k.known ? h('li', {}, `${k.known} already here from an earlier statement`) : null, k.sort ? h('li', {}, `${k.sort} will need a category`) : null)),
         g.agrees ? h('p.in', {}, 'The totals agree with Google Pay’s own totals.') : h('p.err', {}, `The totals do not agree with Google Pay’s own totals${g.unread ? `, and ${plural(g.unread, 'payment')} could not be read` : ''}. Something may be missing.`),
-        h('div.acts', {}, btn(n ? `Add ${plural(n, 'payment')}` : 'Done', () => { const P = R.pref || { k: 'pref' }; commit({ ...p.N, pref: { ...P, gp: { ...P.gp, ...map }, gd: P.gd > g.to ? P.gd : g.to } }); closeDlg(); done(p, null); }, '.main'), btn('Cancel', closeDlg))].filter(Boolean));
+        h('div.acts', {}, btn(n ? `Add ${plural(n, 'payment')}` : 'Done', () => { const P = R.pref || { k: 'pref' }; month = null; commit({ ...p.N, pref: { ...P, gp: { ...P.gp, ...map }, gd: P.gd > g.to ? P.gd : g.to } }); closeDlg(); done(p, null); }, '.main'), btn('Cancel', closeDlg))].filter(Boolean));
     };
-    body.replaceChildren(...labels.map(l => h('label.f', {}, l, h('select', { onchange: e => { map[l] = e.target.value; draw(); } }, h('option', { value: '' }, 'Choose the account'), accs().filter(a => a.kind !== 'inv').map(a => h('option', { value: a.id, selected: map[l] === a.id }, a.name))))), res); draw();
+    const pickers = labels.map(l => h('label.f', {}, l, h('select', { onchange: e => { map[l] = e.target.value; draw(); } }, h('option', { value: '' }, 'Choose the account'), accs().filter(a => a.kind !== 'inv').map(a => h('option', { value: a.id, selected: map[l] === a.id }, a.name)))));
+    body.replaceChildren(h('details', { open: labels.some(l => !map[l]) }, h('summary', {}, 'Accounts matched'), pickers), res); label.hidden = true; draw();
   }
   function show(r) {
     if (r.gpay) return showGpay(r);
@@ -274,11 +254,12 @@ function importView(acc, shared) {
   dialog(h('div.stack', {}, h('div.head', {}, h('h2', {}, 'Add a statement'), btn('Close', closeDlg)), label, body)); if (shared) take(shared);
 }
 function done(p, acc) {
-  if (p.missing.length) { const l = p.missing.map(id => ({ id, ...R[id] })); return dialog(h('div.stack', {}, h('h2', {}, `${plural(l.length, 'entry', 'entries')} not on the ${acc ? accName(acc) : 'Google Pay'} statement`), h('p.soft', {}, acc ? 'You typed these, but the bank does not show them. The amount may differ, or you paid from another account. Tap one to fix it.' : 'You typed these, but Google Pay does not show them. Some may be cash or automatic payments, which is fine. If one is a payment you noted with a different amount, delete it, because the real one is now here too.'), h('ul.list', {}, l.map(txRow)), h('div.acts', {}, btn('Leave them', () => { closeDlg(); if (p.count.sort) sortView(); }, '.main')))); }
-  if (p.count.sort) sortView(); else toast(`${acc ? accName(acc) : 'Google Pay'} is up to date.`);
+  if (p.missing.length) { const l = p.missing.map(id => ({ id, ...R[id] })); return dialog(h('div.stack', {}, h('h2', {}, `${plural(l.length, 'entry', 'entries')} not on the ${acc ? accName(acc) : 'Google Pay'} statement`), h('p.soft', {}, acc ? 'You typed these, but the bank does not show them. The amount may differ, or you paid from another account. Tap one to fix it.' : 'You typed these, but Google Pay does not show them. Some may be cash or automatic payments, which is fine. If one is a payment you noted with a different amount, delete it, because the real one is now here too.'), h('ul.list', {}, l.map(txRow)), h('div.acts', {}, btn('Leave them', () => { closeDlg(); }, '.main')))); }
+  if (p.count.sort && acc) sortView(); else toast(`${acc ? accName(acc) : 'Google Pay'} is up to date.`);
 }
 
 // ---------- sync with a private GitHub repo ----------
+const SYNC = { local: 'Not synced', busy: 'Syncing', ok: 'Synced', offline: 'Offline', error: 'Sync problem' };
 let sync = { state: cfg ? 'ok' : 'local', msg: '' }, timer, busy = false, again = false;
 const to64 = s => { const b = new TextEncoder().encode(s); let o = ''; for (let i = 0; i < b.length; i += 32768) o += String.fromCharCode(...b.subarray(i, i + 32768)); return btoa(o); };
 const bytes = s => Uint8Array.from(atob(s.replace(/\s/g, '')), c => c.charCodeAt(0)), from64 = s => new TextDecoder().decode(bytes(s)), b64 = b => btoa(String.fromCharCode(...new Uint8Array(b)));
@@ -288,8 +269,8 @@ async function gh(path, opt = {}, c = cfg) {
   let r; try { r = await fetch('https://api.github.com' + path, { ...opt, cache: 'no-store', headers: { Authorization: 'Bearer ' + c.token, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' } }); } catch { throw Object.assign(Error('No connection. Your changes are saved here and will sync later.'), { offline: true }); }
   if (r.status === 401) throw Error('GitHub no longer accepts this access token. Make a new one and connect again.'); if (r.status === 429 || (r.status === 403 && r.headers.get('x-ratelimit-remaining') === '0')) throw Error('GitHub asks to wait a little. It will be tried again.'); return r;
 }
-let stale = false; function refresh() { if (stale && !$('#dlg').open && !$('#entry')?.value) render(); } // never redraw while something is being typed
-function setSync(s, msg = '') { sync = { state: s, msg }; const b = $('#sync'); if (b) b.textContent = { local: 'Not synced', busy: 'Syncing', ok: 'Synced', offline: 'Offline', error: 'Sync problem' }[s]; }
+let stale = false; function refresh() { if (stale && !$('#dlg').open && !pick.q) render(); } // never redraw while something is being typed
+function setSync(s, msg = '') { sync = { state: s, msg }; const b = $('#sync'); if (b) b.textContent = SYNC[s]; }
 function schedule(ms = 3000) { if (!cfg) return; clearTimeout(timer); timer = setTimeout(syncNow, ms); }
 async function syncNow() {
   if (!cfg) return; if (busy) { again = true; return; } busy = true; clearTimeout(timer); setSync('busy');
@@ -346,30 +327,37 @@ function passDialog() {
 // ---------- settings ----------
 function save(name, text, type) { const a = h('a', { href: URL.createObjectURL(new Blob([text], { type })), download: name }); a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000); }
 function csv() { const q = s => { s = String(s ?? ''); if (/^[=+@-]/.test(s)) s = "'" + s; return '"' + s.replace(/"/g, '""') + '"'; }; save(`bahi-${today()}.csv`, '\ufeffDate,Type,Amount,Name,Category,From,To\n' + txs().sort((a, b) => a.d.localeCompare(b.d)).map(x => [x.d, { in: 'Received', out: 'Spent', move: 'Moved' }[x.type], (x.a / 100).toFixed(2), q(x.n), q(x.cat), q(x.from && accName(x.from)), q(x.to && accName(x.to))].join(',')).join('\n'), 'text/csv'); }
-function settings() {
-  const here = location.origin + location.pathname.replace(/index\.html$/, ''), reps = live(R, 'rec'), f = h('input', { type: 'file', accept: '.json', hidden: true, onchange: async () => { try { const r = check(JSON.parse(await f.files[0].text())); R = C.adopt(R, r); Object.assign(R, C.fixOpening(R)); LS.set('data', R); schedule(); closeDlg(); render(); loadNavs(); toast('File added.'); } catch (e) { toast(e instanceof SyntaxError ? 'This is not a Bahi file.' : e.message); } } });
+function pickFile() { const f = h('input', { type: 'file', accept: '.json', onchange: async () => { try { const r = check(JSON.parse(await f.files[0].text())); R = C.adopt(R, r); Object.assign(R, C.fixOpening(R)); LS.set('data', R); schedule(); closeDlg(); render(); loadNavs(); toast('File added.'); } catch (e) { toast(e instanceof SyntaxError ? 'This is not a Bahi file.' : e.message); } } }); f.click(); }
+function menu() {
+  const go = (t, on) => h('button', { type: 'button', onclick: on }, t);
+  dialog(h('div.stack', {}, h('div.head', {}, h('h2', {}, 'Menu'), btn('Close', closeDlg, '.bare')), h('div.menu-list', {}, go('Add a statement', () => importView()), go('Accounts and balances', manage), go('Repeats and categories', repeats), go('Reminders', reminders), go('Sync', syncDialog), go('Backup and files', files))));
+}
+const back = t => h('div.head', {}, h('h2', {}, t), btn('Back', menu, '.bare'));
+function manage() { const l = txs(); dialog(h('div.stack', {}, back('Accounts'), h('ul.list', {}, accs().filter(a => a.kind !== 'inv').map(a => h('li', {}, h('button.row', { type: 'button', onclick: () => accDialog(a.id) }, h('div.g', {}, h('b', {}, a.name), h('span', {}, a.kind === 'cash' ? 'Money in hand' : a.sd ? `Statement up to ${dayName(a.sd)}` : 'No bank statement yet')), h('div.amt', {}, money(C.balance(R, a, l))))))), btn('Add account', () => accDialog(null, 'bank')))); }
+function repeats() {
+  const reps = live(R, 'rec'), mine = ['spend', 'earn'].flatMap(k => (R.pref?.[k] || []).map(c => [k, c]));
+  dialog(h('div.stack', {}, back('Repeats and categories'), h('h3', {}, 'Added every month'), reps.length ? h('ul.list', {}, reps.map(r => h('li', {}, h('div.row', {}, h('div.g', {}, h('b', {}, r.tx.n || 'Transfer'), h('span', {}, `Day ${r.day}, ${money(r.tx.a)}`)), btn('Stop', () => { const { id, ...x } = r; commit({ [id]: { ...x, x: 1 } }); repeats(); }))))) : h('p.soft', {}, 'Nothing yet. Open an entry such as rent, tap More and tick “Repeats every month”.'),
+    mine.length ? [h('h3', {}, 'Your own categories'), h('div.chips', {}, mine.map(([k, c]) => h('button', { type: 'button', 'aria-label': 'Remove ' + c, onclick: () => { pref({ [k]: R.pref[k].filter(z => z !== c) }); repeats(); } }, c, ' ×')))] : null));
+}
+function files() { dialog(h('div.stack', {}, back('Backup and files'), btn('Add a data file', pickFile), btn('Download a backup', () => save(`bahi-backup-${today()}.json`, pack(R), 'application/json')), btn('Download as CSV', csv))); }
+function reminders() {
+  const here = location.origin + location.pathname.replace(/index\.html$/, '');
   const cal = 'https://calendar.google.com/calendar/render?action=TEMPLATE&text=' + encodeURIComponent('Add Google Pay statement to Bahi') + '&details=' + encodeURIComponent(here + '?statement') + '&recur=' + encodeURIComponent('RRULE:FREQ=MONTHLY;BYMONTHDAY=1') + '&dates=' + (() => { const d = (C.addMonths(today().slice(0, 7), 1) + '-01').replace(/-/g, ''); return `${d}T200000/${d}T201000`; })();
-  const mine = ['spend', 'earn'].flatMap(k => (R.pref?.[k] || []).map(c => [k, c]));
-  dialog(h('div.stack', {}, h('div.head', {}, h('h2', {}, 'Settings'), btn('Close', closeDlg)),
-    h('h3', {}, 'Open by itself after you pay (Android)'), h('p', {}, 'The free app MacroDroid can open Bahi the moment you leave your UPI app.'),
-    h('ol.how', {}, h('li', {}, 'Install MacroDroid from the Play Store and add a macro.'), h('li', {}, 'Trigger: Application Launched/Closed, then Application Closed. Tick the UPI apps you pay with.'), h('li', {}, 'Action: Open Website, with this address: ', h('code', {}, here + '?add')), h('li', {}, 'Save it. If you only checked something, just go back.')),
-    h('h3', {}, 'Monthly reminder'), h('p', {}, 'Once a month, add the Google Pay statement for the month that ended. ', ext(cal, 'Add a reminder for the 1st to Google Calendar'), '.'),
-    h('h3', {}, 'Repeats every month'), reps.length ? h('ul.list', {}, reps.map(r => h('li', {}, h('div.row', {}, h('div.g', {}, h('b', {}, r.tx.n || 'Moved'), h('span', {}, `Day ${r.day}, ${money(r.tx.a)}`)), btn('Stop', () => { const { id, ...x } = r; commit({ [id]: { ...x, x: 1 } }); settings(); }))))) : h('p.soft', {}, 'Nothing yet. Open an entry such as rent or a SIP and tick “Repeats every month”.'),
-    mine.length ? [h('h3', {}, 'Your own categories'), h('div.chips', {}, mine.map(([k, c]) => h('button', { type: 'button', 'aria-label': 'Remove ' + c, onclick: () => { pref({ [k]: R.pref[k].filter(z => z !== c) }); settings(); } }, c, ' ×')))] : null,
-    h('h3', {}, 'Data'), h('div.acts', {}, btn('Sync', syncDialog), btn('Download backup', () => save(`bahi-backup-${today()}.json`, pack(R), 'application/json')), btn('Add a data file', () => f.click()), btn('Download as CSV', csv), f)));
+  dialog(h('div.stack', {}, back('Reminders'), h('h3', {}, 'On the 1st of every month'), h('p', {}, ext(cal, 'Add a Google Calendar reminder'), ' to add last month’s Google Pay statement.'), h('h3', {}, 'After each payment (Android)'), h('p', {}, 'The free app MacroDroid can open Bahi when you leave your UPI app.'),
+    h('ol.how', {}, h('li', {}, 'In MacroDroid, add a macro.'), h('li', {}, 'Trigger: Application Launched/Closed, then Application Closed. Tick your UPI apps.'), h('li', {}, 'Action: Open Website, with ', h('code', {}, here + '?add')))));
 }
 
 // ---------- frame ----------
 function dialog(x) { const d = $('#dlg'); d.replaceChildren(x); if (!d.open) d.showModal(); d.scrollTop = 0; }
 function closeDlg() { const d = $('#dlg'); if (d.open) d.close(); }
 let tt; function toast(t, act, on) { clearTimeout(tt); const x = $('#toast'); x.replaceChildren(h('div', {}, h('span', {}, t), act && h('button', { type: 'button', onclick: () => { x.replaceChildren(); on(); } }, act))); tt = setTimeout(() => x.replaceChildren(), act ? 7000 : 4500); }
-const VIEWS = { home: ['Home', home], entries: ['Entries', entries], charts: ['Charts', charts], accounts: ['Accounts', accounts] };
-function go(v) { view = v; shown = 60; render(); scrollTo(0, 0); }
+function go(v) { view = v; shown = 40; render(); scrollTo(0, 0); }
 function render() {
-  stale = false;
-  const has = accs().length, e = $('#entry')?.value; drawCover(); if (e && $('#entry')) { $('#entry').value = e; $('#entry').dispatchEvent(new Event('input')); }
-  $('#main').className = has && view === 'home' ? 'home' : ''; $('#main').replaceChildren(...(has ? VIEWS[view][1]() : welcome()).filter(Boolean));
-  $('#nav').replaceChildren(...(has ? Object.entries(VIEWS).map(([k, [t]]) => h('button', { type: 'button', 'aria-current': view === k ? 'page' : null, onclick: () => { if (k === 'entries') filt = { q: '', acc: '', cat: '', ym: '' }; go(k); } }, t)) : []));
+  stale = false; const has = accs().length, y = scrollY, typing = document.activeElement?.type === 'search';
+  if (pick.acc && (!R[pick.acc] || R[pick.acc].hid)) pick.acc = '';
+  $('#main').replaceChildren(...(has ? view === 'inv' ? investments() : home() : welcome()).filter(Boolean));
+  $('#nav').replaceChildren(...(has ? [['home', 'Bahi'], ['inv', 'Investments']].map(([k, t]) => h('button', { type: 'button', 'aria-current': view === k ? 'page' : null, onclick: () => go(k) }, t)) : []));
+  $('#fab').hidden = !has; $('#nav').hidden = !has; scrollTo(0, y); if (typing) $('#main input[type=search]')?.focus();
 }
 async function start() {
   const rn = { ...C.renamed(R), ...C.fixOpening(R) }; if (Object.keys(rn).length) commit(rn, true);
@@ -377,9 +365,11 @@ async function start() {
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
   if (!cfg) { const o = await locked(); if (o) unlockDialog(o); } else syncNow();
   if (!accs().length) return;
-  if (q.has('add')) { const i = $('#entry'); if (q.get('add')) { i.value = q.get('add'); i.dispatchEvent(new Event('input')); } i.focus(); }
+  if (q.has('add')) { const p = q.get('add') && C.parseEntry(q.get('add'), { accs: accs(), R, today: today(), from: usual() }); edit(null, p || undefined); }
   if (q.has('statement')) { let f; try { const c = await caches.open('ledger-shared'), r = await c.match('file'); if (r) { f = new File([await r.blob()], decodeURIComponent(r.headers.get('x-name') || 'statement')); await c.delete('file'); } } catch {} importView(null, f); }
 }
+$('#fab').addEventListener('click', () => view === 'inv' ? accDialog(null, 'inv') : edit());
+$('#dlg').addEventListener('click', e => { if (e.target === $('#dlg') && !$('#dlg form')) closeDlg(); });
 document.addEventListener('visibilitychange', () => { if (document.hidden) { if (cfg && timer) syncNow(); } else { runRepeats(); loadNavs(); syncNow(); } });
 $('#dlg').addEventListener('close', () => setTimeout(refresh));
 addEventListener('online', () => syncNow());
